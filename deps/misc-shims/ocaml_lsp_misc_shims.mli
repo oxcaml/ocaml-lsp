@@ -12,10 +12,6 @@ val split_n_boxed : 'a List.t -> int -> 'a List.t * 'a List.t
     The default value is false. *)
 val elide_backtrace : bool -> unit
 
-(** Get a [ppx_string] [Config.t] by calling [config_for_string] and passing
-    implementation-appropriate arguments *)
-val ppx_string_config_for_string : Ppx_string.Config.t
-
 (** Call [Set_once.set_if_none] and pass [~here] if supported by the underlying
     implementation *)
 val set_once_set_if_none : 'a Set_once.t -> here:Source_code_position.t -> 'a -> unit

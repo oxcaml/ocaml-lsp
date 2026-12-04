@@ -1,10 +1,9 @@
 open! Import
 
-type t = Uri_lexer.t [@@deriving bin_io, sexp_of]
+type t = Uri_lexer.t [@@deriving bin_io, compare, sexp_of]
 
 include Json.Jsonable.S with type t := t
 
-val compare : t -> t -> int
 val equal : t -> t -> bool
 val hash : t -> int
 val to_path : t -> string

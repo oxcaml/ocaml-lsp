@@ -13,7 +13,6 @@ let close = Ocaml_lsp_logging_impl.close
 let with_logging = Ocaml_lsp_logging_impl.with_logging
 let with_fiber_logging = Ocaml_lsp_logging_impl.with_fiber_logging
 let log_merlin_timing = Ocaml_lsp_logging_impl.log_merlin_timing
-let log_cmi_reads = Ocaml_lsp_logging_impl.log_cmi_reads
 let log_event = Ocaml_lsp_logging_impl.log_event
 let log_queue_stats = Ocaml_lsp_logging_impl.log_queue_stats
 let log_reference_counts = Ocaml_lsp_logging_impl.log_reference_counts

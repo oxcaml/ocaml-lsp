@@ -18,6 +18,14 @@ val subscribe
   -> 'a Drpc.Sub.t
   -> (unit -> [ `Eof | `Ok of 'a ] Fiber.t) Or_error.t Fiber.t
 
+(** Calls [f] on each update from [await_update] until [`Eof]. If [f] raises, calls
+    [on_error] and carries on with the next update. *)
+val iter_updates
+  :  await_update:(unit -> [ `Eof | `Ok of 'a ] Fiber.t)
+  -> f:('a -> unit Fiber.t)
+  -> on_error:(Exn_with_backtrace.t list -> unit)
+  -> unit Fiber.t
+
 (** Close all connections that were made with [subscribe t sub]. *)
 val close : t -> unit
 

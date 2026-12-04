@@ -15,11 +15,18 @@ val create
   -> client_name:string
   -> t
 
-(** Send merlin diagnostics for a given [Uri.t] to the LSP client. Also sends dune
-    diagnostics for the URI if [t.whichDiagnostics.dune] is set. Doesn't send merlin
-    diagnostics that are already covered by a dune diagnostic (regardless of whether dune
-    diagnostics are sent). *)
-val send : t -> Uri.t -> merlin_diagnostics:Diagnostic.t list -> unit Fiber.t
+(** A callback for when the document is opened or changed in the store *)
+val document_updated : t -> Document.t -> unit
+
+(** A callback for when the document is closed in the store. Publishes empty merlin
+    diagnostics to force the client to clean up any existing diagnostics for the file *)
+val document_closed : t -> Uri.t -> unit Fiber.t
+
+(** Computes merlin diagnostics for [doc]'s current text and publishes them, unless [doc]
+    is edited, closed or reopened meanwhile. Does nothing for documents the client didn't
+    open, as their diagnostics would be dropped. If the computation raises, the exception
+    is logged and published as an error diagnostic on the first line instead. *)
+val update_merlin_diagnostics : t -> Document.t -> log_info:Log_info.t -> unit Fiber.t
 
 (** Adds a batch of diagnostics to those that the [t] knows about. *)
 val add_dune_diagnostics : t -> Drpc.Diagnostic.Id.t * (Uri.t * Diagnostic.t) list -> unit
@@ -32,14 +39,6 @@ val tags_of_message
   -> src:[< `Dune | `Merlin ]
   -> string
   -> DiagnosticTag.t list option
-
-(** Queries Merlin for diagnostics if [merlin_syntax] or [merlin_typing] is set to true in
-    [t.whichDiagnostics]; otherwise, acts as if Merlin returns [[]]. *)
-val merlin_diagnostics_for_file
-  :  log_info:Log_info.t
-  -> t
-  -> Document.Merlin.t
-  -> Diagnostic.t list Fiber.t
 
 (** Turn on/off each category of errors: syntax or typing. *)
 val set_which_diagnostics : t -> which_diagnostics:Config_data.WhichDiagnostics.t -> unit

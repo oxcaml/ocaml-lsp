@@ -1,7 +1,7 @@
 (library
  (name ocaml_lsp_tests)
  (modules (:standard \ run_test_e2e))
- (libraries core lsp ocaml_lsp_server)
+ (libraries core lsp ocaml_lsp_fiber ocaml_lsp_server)
  (inline_tests)
  (preprocess (pps ppx_expect)))
 

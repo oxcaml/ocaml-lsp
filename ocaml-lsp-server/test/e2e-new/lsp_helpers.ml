@@ -1,9 +1,9 @@
 module Fiber = Ocaml_lsp_fiber
 open Test.Import
 
-let open_document ~client ~uri ~source =
+let open_document ?(language_id = "ocaml") ~client ~uri ~source () =
   let textDocument =
-    TextDocumentItem.create ~uri ~languageId:"ocaml" ~version:0 ~text:source
+    TextDocumentItem.create ~uri ~languageId:language_id ~version:0 ~text:source
   in
   Client.notification
     client
@@ -42,7 +42,7 @@ let create_client client =
   run_client
 ;;
 
-let open_document_with_client ~prep ~uri ~source client =
+let open_document_with_client ?language_id ~prep ~uri ~source client =
   let* (_ : InitializeResult.t) = Client.initialized client in
   let* () =
     let settings =
@@ -58,13 +58,14 @@ let open_document_with_client ~prep ~uri ~source client =
     Client.notification client (ChangeConfiguration { settings })
   in
   let* () = prep client in
-  open_document ~client ~uri ~source
+  open_document ?language_id ~client ~uri ~source ()
 ;;
 
 let iter_lsp_response
   ?(prep = fun _ -> Fiber.return ())
   ?(path = "foo.ml")
   ?uri
+  ?language_id
   ~makeRequest
   ~source
   k
@@ -80,7 +81,7 @@ let iter_lsp_response
   @@ fun client ->
   let run_client = create_client client in
   let run =
-    let* () = open_document_with_client ~prep ~uri ~source client in
+    let* () = open_document_with_client ?language_id ~prep ~uri ~source client in
     let+ resp =
       let request =
         let textDocument = TextDocumentIdentifier.create ~uri in

@@ -99,7 +99,7 @@ let _ = make_message ~content:"hello"
   [%expect
     {|
     {
-      "activeParameter": 1,
+      "activeParameter": 2,
       "activeSignature": 0,
       "signatures": [
         {
@@ -165,7 +165,7 @@ let _ = apply (fun x -> x + 1)
   [%expect
     {|
     {
-      "activeParameter": 0,
+      "activeParameter": 1,
       "activeSignature": 0,
       "signatures": [
         {
@@ -284,6 +284,68 @@ let _ = outer (inner 5)
         {
           "label": "inner : int -> int",
           "parameters": [ { "label": [ 8, 11 ] } ]
+        }
+      ]
+    }
+    |}]
+;;
+
+let%expect_test "signature help around completed applications" =
+  let check description source position =
+    let req client =
+      let* resp = signature_help client position in
+      print_endline description;
+      print_signature_help resp;
+      Fiber.return ()
+    in
+    Helpers.test source req
+  in
+  let%bind () =
+    check
+      "after completed application"
+      "let add a b = a + b\nlet _ = add 1 1 "
+      (Position.create ~line:1 ~character:16)
+  in
+  [%expect
+    {|
+    after completed application
+    { "signatures": [] }
+    |}];
+  let%bind () =
+    check
+      "between existing arguments"
+      "let add a b = a + b\nlet _ = add 1 2"
+      (Position.create ~line:1 ~character:14)
+  in
+  [%expect
+    {|
+    between existing arguments
+    {
+      "activeParameter": 1,
+      "activeSignature": 0,
+      "signatures": [
+        {
+          "label": "add : int -> int -> int",
+          "parameters": [ { "label": [ 6, 9 ] }, { "label": [ 13, 16 ] } ]
+        }
+      ]
+    }
+    |}];
+  let%map () =
+    check
+      "after infix operator"
+      "let ( ++ ) a b = a + b\nlet _ = 1 ++ "
+      (Position.create ~line:1 ~character:13)
+  in
+  [%expect
+    {|
+    after infix operator
+    {
+      "activeSignature": 0,
+      "signatures": [
+        {
+          "label": "(++) : int -> int -> int",
+          "parameters": [ { "label": [ 7, 10 ] }, { "label": [ 14, 17 ] } ]
         }
       ]
     }

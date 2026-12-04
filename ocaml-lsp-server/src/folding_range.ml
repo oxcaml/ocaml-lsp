@@ -156,6 +156,7 @@ let fold_over_parsetree (parsetree : Mreader.parsetree) =
       | Ppat_type _
       | Ppat_lazy _
       | Ppat_unpack _
+      | Ppat_addr _
       | Ppat_exception _
       | Ppat_extension _
       | Ppat_open _
@@ -270,7 +271,8 @@ let fold_over_parsetree (parsetree : Mreader.parsetree) =
       | Pstr_recmodule _
       | Pstr_class_type _
       | Pstr_typext _
-      | Pstr_open _ -> Ast_iterator.default_iterator.structure_item self structure_item
+      | Pstr_open _
+      | Pstr_law _ -> Ast_iterator.default_iterator.structure_item self structure_item
       | Pstr_extension _ ->
         Range.of_loc structure_item.pstr_loc |> push;
         Ast_iterator.default_iterator.structure_item self structure_item

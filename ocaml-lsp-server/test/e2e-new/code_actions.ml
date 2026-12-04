@@ -3,23 +3,24 @@ open Async
 open Test.Import
 open Lsp_helpers
 
-let iter_code_actions ?prep ?path ?(diagnostics = []) ~source range =
+let iter_code_actions ?prep ?path ?language_id ?(diagnostics = []) ~source range =
   let makeRequest textDocument =
     let context = CodeActionContext.create ~diagnostics () in
     Lsp.Client_request.CodeAction
       (CodeActionParams.create ~textDocument ~range ~context ())
   in
-  iter_lsp_response ?prep ?path ?uri:None ~makeRequest ~source
+  iter_lsp_response ?prep ?path ?uri:None ?language_id ~makeRequest ~source
 ;;
 
 let print_code_actions
   ?(prep = fun _ -> Fiber.return ())
   ?(path = "foo.ml")
+  ?language_id
   ?(filter = fun _ -> true)
   source
   range
   =
-  iter_code_actions ~prep ~path ~source range (function
+  iter_code_actions ~prep ~path ?language_id ~source range (function
     | None -> print_endline "No code actions"
     | Some code_actions ->
       code_actions
@@ -542,6 +543,54 @@ let f (x : t) = x
               }
             ],
             "textDocument": { "uri": "file:///foo.ml", "version": 0 }
+          }
+        ]
+      },
+      "isPreferred": false,
+      "kind": "destruct (enumerate cases)",
+      "title": "Destruct (enumerate cases)"
+    }
+    |}]
+;;
+
+let%expect_test "can destruct in toplevel expect tests" =
+  let source =
+    {ocaml|
+let describe (x : int option) = x
+|ocaml}
+  in
+  let range =
+    let start = Position.create ~line:1 ~character:32 in
+    let end_ = Position.create ~line:1 ~character:33 in
+    Range.create ~start ~end_
+  in
+  (* A language ID the server doesn't know, as sent by some editors, makes it fall back to
+     the file extension. *)
+  let%map.Deferred () =
+    print_code_actions
+      source
+      range
+      ~path:"foo.mlt"
+      ~language_id:"tuareg"
+      ~filter:(find_action "destruct (enumerate cases)")
+  in
+  [%expect
+    {|
+    Code actions:
+    {
+      "edit": {
+        "documentChanges": [
+          {
+            "edits": [
+              {
+                "newText": "match x with | None -> _ | Some _ -> _",
+                "range": {
+                  "start": { "line": 1, "character": 32 },
+                  "end": { "line": 1, "character": 33 }
+                }
+              }
+            ],
+            "textDocument": { "uri": "file:///foo.mlt", "version": 0 }
           }
         ]
       },

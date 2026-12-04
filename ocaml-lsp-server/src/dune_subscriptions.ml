@@ -217,6 +217,20 @@ let set_dune_diagnostics diagnostics events =
       Diagnostics.add_dune_diagnostics diagnostics (id, new_diagnostics))
 ;;
 
+let iter_updates ~await_update ~f ~on_error =
+  let open Fiber.O in
+  Fiber.repeat_while ~init:() ~f:(fun () ->
+    let* update = await_update () in
+    match update with
+    | `Eof -> Fiber.return None
+    | `Ok update ->
+      let+ result = Fiber.collect_errors (fun () -> f update) in
+      (match result with
+       | Ok () -> ()
+       | Error exns -> on_error exns);
+      Some ())
+;;
+
 module For_testing = struct
   let get_dir_refcount t ~dir =
     Hashtbl.find t.dir_subscriptions dir

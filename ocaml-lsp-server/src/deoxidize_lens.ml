@@ -170,7 +170,8 @@ let signature_item (item : Parsetree.signature_item) =
   | Psig_class_type _
   | Psig_attribute _
   | Psig_extension _
-  | Psig_jkind _ -> []
+  | Psig_jkind _
+  | Psig_law _ -> []
 ;;
 
 let structure_item (item : Parsetree.structure_item) =
@@ -195,7 +196,8 @@ let structure_item (item : Parsetree.structure_item) =
   | Pstr_include _
   | Pstr_attribute _
   | Pstr_extension _
-  | Pstr_jkind _ -> []
+  | Pstr_jkind _
+  | Pstr_law _ -> []
 ;;
 
 let with_iterator f =

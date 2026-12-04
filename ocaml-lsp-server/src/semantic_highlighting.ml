@@ -576,7 +576,7 @@ end = struct
          (including their locations!) are not type equal to each other. *)
       let ({ loc_start; loc_end; loc_ghost } : Loc.t) = string_loc in
       Ppx_string.parse
-        ~config:Ocaml_lsp_misc_shims.ppx_string_config_for_string
+        ~config:Ocaml_lsp_ppx_string_shims.config_for_string
         ~string_loc:{ loc_start; loc_end; loc_ghost }
         ~delimiter
         string
@@ -902,6 +902,7 @@ end = struct
       | Ppat_tuple _
       | Ppat_unboxed_tuple _
       | Ppat_lazy _
+      | Ppat_addr _
       | Ppat_any
       | Ppat_interval _
       | Ppat_unboxed_bool _

@@ -8,4 +8,4 @@
  (name ocaml_lsp_misc_shims)
  (package lsp)
  (modules ocaml_lsp_misc_shims)
- (libraries async base core ppx_string))
+ (libraries async base core))

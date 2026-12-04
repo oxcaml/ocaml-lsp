@@ -6,9 +6,11 @@ module Kind = struct
     | Intf
     | Impl
 
+  (* [.mlt] files are toplevel expect tests. Merlin treats them as implementations: it
+     parses any file without a configured interface suffix as one. *)
   let of_fname_opt p =
     match Filename.extension p with
-    | ".ml" | ".eliom" | ".re" -> Some Impl
+    | ".ml" | ".mlt" | ".eliom" | ".re" -> Some Impl
     | ".mli" | ".eliomi" | ".rei" -> Some Intf
     | _ -> None
   ;;
@@ -60,7 +62,7 @@ module Syntax = struct
       | "dune" | "dune-workspace" | "dune-project" -> Ok Dune
       | s ->
         (match Filename.extension s with
-         | ".eliomi" | ".eliom" | ".mli" | ".ml" -> Ok Ocaml
+         | ".eliomi" | ".eliom" | ".mli" | ".ml" | ".mlt" -> Ok Ocaml
          | ".rei" | ".re" -> Ok Reason
          | ".mll" -> Ok Ocamllex
          | ".mly" -> Ok Menhir
@@ -196,12 +198,6 @@ end = struct
           ~cache_information
           log_info
       in
-      let () =
-        Ocaml_lsp_logging.log_cmi_reads
-          ~cache_information
-          ~document_uri:(Text_document.documentUri doc)
-          log_info
-      in
       let dur = Core.Time_ns.diff exec_stop_time exec_start_time in
       let+ () =
         Metrics.report
@@ -220,8 +216,22 @@ end = struct
   ;;
 end
 
+module Open_id = struct
+  type t = int
+
+  let prev = ref 0
+
+  let create () =
+    Int.incr prev;
+    !prev
+  ;;
+
+  let equal = Int.equal
+end
+
 type merlin =
   { tdoc : Text_document.t
+  ; open_id : Open_id.t
   ; pipeline : Single_pipeline.t
   ; timer : Lev_fiber.Timer.Wheel.task
   ; merlin_config : Merlin_config.t
@@ -232,6 +242,7 @@ type merlin =
 type t =
   | Other of
       { tdoc : Text_document.t
+      ; open_id : Open_id.t
       ; syntax : Syntax.t
       }
   | Merlin of merlin
@@ -243,6 +254,11 @@ let tdoc = function
 
 let uri t = Text_document.documentUri (tdoc t)
 
+let open_id = function
+  | Other d -> d.open_id
+  | Merlin m -> m.open_id
+;;
+
 let syntax = function
   | Merlin m -> m.syntax
   | Other t -> t.syntax
@@ -252,7 +268,7 @@ let text t = Text_document.text (tdoc t)
 let source t = Msource.make (text t)
 let version t = Text_document.version (tdoc t)
 
-let make_merlin wheel merlin_db pipeline tdoc syntax =
+let make_merlin wheel merlin_db pipeline tdoc syntax ~open_id =
   let* timer = Lev_fiber.Timer.Wheel.task wheel in
   let uri = Text_document.documentUri tdoc in
   let path = Uri.drop_query uri |> Uri.to_path in
@@ -272,16 +288,17 @@ let make_merlin wheel merlin_db pipeline tdoc syntax =
     | Some _ as k -> k
     | None -> Kind.of_fname_opt path
   in
-  Fiber.return (Merlin { merlin_config; tdoc; pipeline; timer; syntax; kind })
+  Fiber.return (Merlin { merlin_config; tdoc; open_id; pipeline; timer; syntax; kind })
 ;;
 
 let make wheel config pipeline (doc : DidOpenTextDocumentParams.t) ~position_encoding =
   Fiber.of_thunk (fun () ->
     let tdoc = Text_document.make ~position_encoding doc in
     let syntax = Syntax.of_text_document tdoc in
+    let open_id = Open_id.create () in
     match syntax with
-    | Ocaml | Reason -> make_merlin wheel config pipeline tdoc syntax
-    | Ocamllex | Menhir | Cram | Dune -> Fiber.return (Other { tdoc; syntax }))
+    | Ocaml | Reason -> make_merlin wheel config pipeline tdoc syntax ~open_id
+    | Ocamllex | Menhir | Cram | Dune -> Fiber.return (Other { tdoc; open_id; syntax }))
 ;;
 
 let update_text ?version t changes =

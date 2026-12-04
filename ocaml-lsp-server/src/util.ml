@@ -32,7 +32,7 @@ let of_jsonrpc_params_exn spec params =
 let language_id_of_fname s =
   match Filename.extension s with
   | ".mli" | ".eliomi" -> "ocaml.interface"
-  | ".ml" | ".eliom" -> "ocaml"
+  | ".ml" | ".mlt" | ".eliom" -> "ocaml"
   | ".rei" | ".re" -> "reason"
   | ".mll" -> "ocaml.ocamllex"
   | ".mly" -> "ocaml.menhir"
@@ -97,4 +97,52 @@ let get_pos ~(params : Jsonrpc.Structured.t option) =
     List.Assoc.find ~equal:String.equal params "position"
     |> Option.map ~f:Position.t_of_yojson
   | _ -> None
+;;
+
+let to_chars s = List.init (String.length s) ~f:(fun e -> String.get s e)
+
+(* [open_brackets] is the stack of brackets ([(], [[] or [<]) open at the current
+   position, innermost first. *)
+let rec parameter_ranges_of_type open_brackets acc strl res c : (int * int) list =
+  match strl with
+  | [] ->
+    (* The last element is the result type, it should not appear as a parameter. *)
+    res
+  | '-' :: '>' :: tl when not (List.is_empty open_brackets) ->
+    (* Matched before the bracket cases so that the [>] isn't taken as closing an object
+       type. *)
+    parameter_ranges_of_type open_brackets ('>' :: '-' :: acc) tl res (c + 2)
+  | '-' :: '>' :: tl ->
+    (* A parameter is delimited by a '->' outside any brackets. The range excludes
+       surrounding whitespace. [acc] is reversed, so its head is the last char of the
+       parameter. *)
+    let rec count_leading_whitespace n = function
+      | ch :: tl when Base.Char.is_whitespace ch -> count_leading_whitespace (n + 1) tl
+      | _ -> n
+    in
+    let count_trailing_whitespace chars =
+      List.fold chars ~init:0 ~f:(fun n ch ->
+        if Base.Char.is_whitespace ch then n + 1 else 0)
+    in
+    let start = c - List.length acc + count_trailing_whitespace acc in
+    let stop = Int.max start (c - count_leading_whitespace 0 acc) in
+    let res = (start, stop) :: res in
+    parameter_ranges_of_type [] [] tl res (c + 2)
+  | '[' :: '<' :: tl ->
+    (* In the polymorphic variant bound [[<], the [<] doesn't open an object type. *)
+    parameter_ranges_of_type ('[' :: open_brackets) ('<' :: '[' :: acc) tl res (c + 2)
+  | hd :: tl ->
+    (* A closing bracket only closes a matching open one, so e.g. the [>] in [[> `A ]] or
+       [[< `A | `B > `A ]] doesn't close anything. *)
+    let open_brackets =
+      match hd, open_brackets with
+      | ('(' | '[' | '<'), _ -> hd :: open_brackets
+      | ')', '(' :: rest | ']', '[' :: rest | '>', '<' :: rest -> rest
+      | _ -> open_brackets
+    in
+    parameter_ranges_of_type open_brackets (hd :: acc) tl res (c + 1)
+;;
+
+let parameter_ranges_of_type str =
+  List.rev (parameter_ranges_of_type [] [] (to_chars str) [] 0)
 ;;

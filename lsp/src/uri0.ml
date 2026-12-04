@@ -18,7 +18,7 @@ include struct
     ; query : string option
     ; fragment : string option
     }
-  [@@deriving bin_io, sexp_of]
+  [@@deriving bin_io, compare, sexp_of]
 end
 
 let query t = t.query
@@ -166,7 +166,6 @@ let to_string { scheme; authority; path; query; fragment } =
 let yojson_of_t t = `String (to_string t)
 let t_of_yojson json = Json.Conv.string_of_yojson json |> of_string
 let equal = ( = )
-let compare (x : t) (y : t) = Stdlib.compare x y
 let hash = Hashtbl.hash
 
 let split_on_share ~offset uri =

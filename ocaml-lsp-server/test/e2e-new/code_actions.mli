@@ -5,6 +5,7 @@ open Test.Import
 val iter_code_actions
   :  ?prep:(unit Test.Import.Client.t -> unit Fiber.t)
   -> ?path:string
+  -> ?language_id:string
   -> ?diagnostics:Diagnostic.t list
   -> source:string
   -> Range.t
@@ -16,6 +17,7 @@ val iter_code_actions
 val print_code_actions
   :  ?prep:(unit Test.Import.Client.t -> unit Fiber.t)
   -> ?path:string
+  -> ?language_id:string
   -> ?filter:([ `Command of Command.t | `CodeAction of CodeAction.t ] -> bool)
   -> string
   -> Range.t

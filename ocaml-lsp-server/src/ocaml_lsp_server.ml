@@ -8,6 +8,7 @@ module Diff = Diff
 module References_req = References_req
 module Testing = Testing
 module Stage = Stage
+module Util = Util
 open Fiber.O
 
 let make_error = Jsonrpc.Response.Error.make
@@ -166,66 +167,58 @@ let initialize_info (client_capabilities : ClientCapabilities.t) : InitializeRes
   InitializeResult.create ~capabilities ~serverInfo ()
 ;;
 
-let ocamlmerlin_reason = "ocamlmerlin-reason"
+let log_failure ~what exns =
+  List.iter exns ~f:(fun exn ->
+    (* The exception can mention paths and identifiers from the user's code, and there is
+       no [Log_info.t] here to tell whether they are sensitive, so log directly to stderr,
+       bypassing the structured logging system. *)
+    Format.eprintf "%s: %a@." what Exn_with_backtrace.pp_uncaught exn)
+;;
 
-(** The debounce flag controls whether to include delay (250ms with default config). This
-    delay appears to have been implemented to avoid spamming updates while typing, but
-    shouldn't be necessary on file open/save. *)
-let set_diagnostics ?(debounce = false) ~(log_info : Log_info.t) state doc =
-  let diagnostics = State.diagnostics state in
-  let detached = state.detached in
-  let uri = Document.uri doc in
-  match Document.kind doc with
-  | `Other -> Fiber.return ()
-  | `Merlin merlin ->
-    let send_with_debounce ~update_diagnostics =
-      let log_info = Log_info.update_action ~suffix:"-sending" log_info in
-      let send () =
-        Ocaml_lsp_logging.with_fiber_logging
-          ~f:(fun () ->
-            let* merlin_diagnostics = update_diagnostics () in
-            Diagnostics.send diagnostics uri ~merlin_diagnostics)
-          log_info
-      in
-      match debounce with
-      | false -> send ()
-      | true ->
-        let log_info = Log_info.update_action ~suffix:"-waiting" log_info in
-        task_if_running detached ~f:(fun () ->
-          Ocaml_lsp_logging.with_fiber_logging
-            ~f:(fun () ->
-              let timer = Document.Merlin.timer merlin in
-              let* () = Lev_fiber.Timer.Wheel.cancel timer in
-              let* () = Lev_fiber.Timer.Wheel.reset timer in
-              let* res = Lev_fiber.Timer.Wheel.await timer in
-              match res with
-              | `Cancelled -> Fiber.return ()
-              | `Ok -> send ())
-            log_info)
-    in
-    (match Document.syntax doc with
-     | Dune | Cram | Menhir | Ocamllex -> Fiber.return ()
-     | Reason when Option.is_none (Ocaml_lsp_stdune.Bin.which ocamlmerlin_reason) ->
-       let update_diagnostics () =
-         let no_reason_merlin =
-           let message =
-             `String
-               (sprintf "Could not detect %s. Please install reason" ocamlmerlin_reason)
-           in
-           Diagnostic.create
-             ~source:Diagnostics.ocamllsp_source
-             ~range:Range.first_line
-             ~message
-             ()
-         in
-         Fiber.return [ no_reason_merlin ]
-       in
-       send_with_debounce ~update_diagnostics
-     | Reason | Ocaml ->
-       let update_diagnostics () =
-         Diagnostics.merlin_diagnostics_for_file ~log_info diagnostics merlin
-       in
-       send_with_debounce ~update_diagnostics)
+(** Computes and publishes merlin diagnostics for the document *now* at [uri].
+    [Diagnostics] drops them if the document changes meanwhile, and skips documents the
+    client didn't open (e.g. those [Call_hierarchy] adds to the store). *)
+let update_merlin_diagnostics ~log_info (state : State.t) uri =
+  match Document_store.get_opt state.store uri with
+  | None -> (* Nothing now at [uri] *) Fiber.return ()
+  | Some doc ->
+    Diagnostics.update_merlin_diagnostics (State.diagnostics state) doc ~log_info
+;;
+
+(** Computes merlin diagnostics for the document now at [uri] and publishes them through
+    [Diagnostics], which drops them if the document is edited, closed or reopened in the
+    meantime. If the query raises, publishes the error as a diagnostic instead.
+
+    With [~debounce:true] (used by [didChange]), returns straight away and computes in a
+    background task once the document has had no edits for the configured delay (250ms by
+    default). Each edit restarts the wait, which cancels the task waiting for the previous
+    edit, so a burst of typing computes once, for the latest text. Without it (used by
+    [didOpen], [didSave], configuration changes), computes and publishes before returning. *)
+let set_diagnostics ?(debounce = false) ~(log_info : Log_info.t) (state : State.t) uri =
+  let send () =
+    Ocaml_lsp_logging.with_fiber_logging
+      ~f:(fun () -> update_merlin_diagnostics ~log_info state uri)
+      (Log_info.update_action ~suffix:"-sending" log_info)
+  in
+  match Document_store.get_opt state.store uri with
+  | None -> Fiber.return ()
+  | Some doc ->
+    (match debounce, Document.kind doc with
+     | _, `Other -> Fiber.return ()
+     | false, `Merlin (_ : Document.Merlin.t) -> send ()
+     | true, `Merlin merlin ->
+       let log_info = Log_info.update_action ~suffix:"-waiting" log_info in
+       task_if_running state.detached ~f:(fun () ->
+         Ocaml_lsp_logging.with_fiber_logging
+           ~f:(fun () ->
+             let timer = Document.Merlin.timer merlin in
+             let* () = Lev_fiber.Timer.Wheel.cancel timer in
+             let* () = Lev_fiber.Timer.Wheel.reset timer in
+             let* res = Lev_fiber.Timer.Wheel.await timer in
+             match res with
+             | `Cancelled -> Fiber.return ()
+             | `Ok -> send ())
+           log_info))
 ;;
 
 let init_logging state =
@@ -287,34 +280,30 @@ let refresh_merlin_diagnostics_if_build_finished (state : State.t) diagnostics p
     Document_store.sequential_iter ~compare state.store ~f:(fun doc ->
       match Document.kind doc with
       | `Other -> Fiber.return ()
-      | `Merlin merlin ->
+      | `Merlin (_ : Document.Merlin.t) ->
         (* Sleep for as long as takes to refresh the document so that we don't spend more
            than 50% of the time refreshing docs and give merlin a chance to do other work. *)
         let start = Core.Time_ns.now () in
-        let* merlin_diagnostics =
-          Diagnostics.merlin_diagnostics_for_file ~log_info diagnostics merlin
-        in
+        (* [doc] is from when the build finished, so a different document or nothing can
+           be at its [uri] by now *)
+        let* () = update_merlin_diagnostics ~log_info state (Document.uri doc) in
         let end_ = Core.Time_ns.now () in
         let diff = Core.Time_ns.diff end_ start |> Core.Time_ns.Span.to_sec in
-        let uri = Document.uri doc in
-        let* () = Diagnostics.send diagnostics uri ~merlin_diagnostics in
         Lev_fiber.Timer.sleepf diff)
   | Drpc.Progress.Waiting | Drpc.Progress.In_progress _ -> Fiber.return ()
 ;;
 
 (** Helper function to subscribe to updates from the given sub, calling f on each update.
-    Loops until the dune instance is closed, unless there's an error creating the pipe. *)
+    Loops until the dune instance is closed, unless there's an error creating the pipe.
+    Exceptions raised by [f] are logged. *)
 let iterate_over_dune_updates dune sub ~f =
   let* await_dune_notification_or_error = Dune_subscriptions.subscribe dune sub in
   match await_dune_notification_or_error with
   | Ok await_dune_notification ->
-    Fiber.repeat_while ~init:() ~f:(fun () ->
-      let* update = await_dune_notification () in
-      match update with
-      | `Eof -> Fiber.return None
-      | `Ok dune_diagnostics ->
-        let+ () = f dune_diagnostics in
-        Some ())
+    Dune_subscriptions.iter_updates
+      ~await_update:await_dune_notification
+      ~f
+      ~on_error:(log_failure ~what:"dune subscription callback raised")
     >>> Fiber.return (Ok ())
   | Error e -> Fiber.return (Error e)
 ;;
@@ -1012,7 +1001,8 @@ let on_notification
           params
       in
       let* () = Document_store.open_document store doc in
-      let* () = set_diagnostics ~log_info state doc in
+      Diagnostics.document_updated (State.diagnostics state) doc;
+      let* () = set_diagnostics ~log_info state (Document.uri doc) in
       (* Register the file's directory for build-watch subscription. The VSCode AIDE
          integration is spammy about sending didOpen messages for unimportant files, so we
          only do this on [ocamllsp/humanDidOpen] instead. *)
@@ -1034,9 +1024,8 @@ let on_notification
       let state = { state with feature_id } in
       Fiber.return (state, None)
     | TextDocumentDidClose { textDocument = { uri } } ->
+      let* () = Diagnostics.document_closed (State.diagnostics state) uri in
       let* () = Document_store.close_document store uri in
-      let diagnostics = State.diagnostics state in
-      let* () = Diagnostics.send diagnostics uri ~merlin_diagnostics:[] in
       (* Unregister the file's directory from build-watch subscription. On vscode, we skip
          this because we use [ocamllsp/humanDidClose] instead. *)
       let+ () =
@@ -1051,7 +1040,8 @@ let on_notification
         Document_store.change_document store uri ~f:(fun prev_doc ->
           Document.update_text ~version prev_doc contentChanges)
       in
-      let+ () = set_diagnostics ~log_info ~debounce:true state doc in
+      Diagnostics.document_updated (State.diagnostics state) doc;
+      let+ () = set_diagnostics ~log_info ~debounce:true state uri in
       state, None
     | CancelRequest _ -> Fiber.return (state, None)
     | ChangeConfiguration req ->
@@ -1080,7 +1070,8 @@ let on_notification
       if shorten_merlin_changed || which_diagnostics_changed
       then
         let+ () =
-          Document_store.parallel_iter store ~f:(set_diagnostics ~log_info state)
+          Document_store.parallel_iter store ~f:(fun doc ->
+            set_diagnostics ~log_info state (Document.uri doc))
         in
         state, None
       else Fiber.return (state, None)
@@ -1091,8 +1082,8 @@ let on_notification
          (Log.log ~section:"on receive DidSaveTextDocument"
           @@ fun () -> Log.msg "saved document is not in the store" []);
          Fiber.return (state, None)
-       | Some doc ->
-         let+ () = set_diagnostics ~log_info state doc in
+       | Some (_ : Document.t) ->
+         let+ () = set_diagnostics ~log_info state uri in
          state, None)
     | ChangeWorkspaceFolders change ->
       let state =
@@ -1184,7 +1175,7 @@ let start stream ~stage ~worker_name ~username =
       Fiber.map_reduce_errors
         (module Ocaml_lsp_stdune.Monoid.Unit)
         ~on_error:(fun exn ->
-          Format.eprintf "%s: %a@." what Exn_with_backtrace.pp_uncaught exn;
+          log_failure ~what [ exn ];
           Fiber.return ())
         f
     in

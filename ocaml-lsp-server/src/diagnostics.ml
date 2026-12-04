@@ -89,6 +89,7 @@ type t =
   ; related_information : bool
   ; supported_tags : DiagnosticTag.t list
   ; client_name : string
+  ; publisher : Diagnostics_publisher.t
   ; mutable which_diagnostics : Config_data.WhichDiagnostics.t
   ; mutable shorten_merlin_diagnostics : bool
   (** Whether to shorten the range of merlin diagnostics we send to the client. *)
@@ -101,14 +102,15 @@ let create
   ~shorten_merlin_diagnostics
   ~client_name
   =
-  let related_information, supported_tags =
+  let ~related_information, ~supported_tags, ~version_support =
     match capabilities with
-    | None -> false, []
+    | None -> ~related_information:false, ~supported_tags:[], ~version_support:false
     | Some c ->
-      ( Option.value ~default:false c.relatedInformation
-      , (match c.tagSupport with
-         | None -> []
-         | Some { valueSet } -> valueSet) )
+      ( ~related_information:(Option.value ~default:false c.relatedInformation)
+      , ~supported_tags:(match c.tagSupport with
+                         | None -> []
+                         | Some { valueSet } -> valueSet)
+      , ~version_support:(Option.value ~default:false c.versionSupport) )
   in
   { dune = Id.Table.create ~size:32 ()
   ; send
@@ -118,10 +120,11 @@ let create
   ; which_diagnostics
   ; shorten_merlin_diagnostics
   ; client_name = String.lowercase client_name
+  ; publisher = Diagnostics_publisher.create ~version_support
   }
 ;;
 
-let send t uri ~merlin_diagnostics =
+let send ~version t uri ~merlin_diagnostics =
   let module Range_map = Map.Make_plain (Range) in
   (* TODO deduplicate related errors as well *)
   let dune_diagnostics_for_uri =
@@ -162,14 +165,27 @@ let send t uri ~merlin_diagnostics =
     if t.which_diagnostics.dune then dune_diagnostics_for_uri else []
   in
   let outbound_diagnostics =
-    (* We don't include a version because some of the diagnostics might come from dune
-       which reads from the file system and not from the editor's view. *)
+    (* [version] is the one the merlin diagnostics were computed from. The dune ones are
+       read from the file system, so may not match it. *)
     PublishDiagnosticsParams.create
+      ?version
       ~uri
       ~diagnostics:(outbound_dune_diagnostics @ deduplicated_merlin_diagnostics)
       ()
   in
   t.send outbound_diagnostics
+;;
+
+let document_updated t doc =
+  Diagnostics_publisher.set_current
+    t.publisher
+    (Document.uri doc)
+    (Diagnostics_publisher.Stamp.of_document doc)
+;;
+
+let document_closed t uri =
+  Diagnostics_publisher.remove t.publisher uri;
+  send ~version:None t uri ~merlin_diagnostics:[]
 ;;
 
 let add_dune_diagnostics t (batch_id, batch) =
@@ -353,7 +369,24 @@ let query_merlin_for_diagnostics ~log_info diagnostics merlin =
       let message =
         sprintf "%s.\nHint: install the following packages: merlin-extend, reason" error
       in
-      [ create_diagnostic ~range:Range.first_line ~message () ]
+      [ create_diagnostic ~range:Range.first_line ~message () ], None
+    | exception exn ->
+      (* If an exception occurs, we catch it, report it as a diagnostic, and log it. *)
+      let diagnostic =
+        (* Attempt to print the exception using the compiler's error printer. *)
+        match Loc.error_of_exn exn with
+        | Some (`Ok error) -> merlin_report_to_diagnostic ~diagnostics ~merlin ~error
+        | None | Some `Already_displayed ->
+          create_diagnostic
+            ~range:Range.first_line
+            ~severity:DiagnosticSeverity.Error
+            ~message:
+              [%string
+                "Merlin raised an exception while checking this file:\n\
+                 %{Printexc.to_string exn}"]
+            ()
+      in
+      [ diagnostic ], Some exn
     | all_errors ->
       let merlin_diagnostics =
         match (Mpipeline.final_config pipeline).merlin.failures with
@@ -405,20 +438,118 @@ let query_merlin_for_diagnostics ~log_info diagnostics merlin =
                  | `No_error -> []
                  | `Error_producing_diagnostic -> syntax_diagnostics)))
       in
-      List.sort
-        merlin_diagnostics
-        ~compare:(fun (d1 : Diagnostic.t) (d2 : Diagnostic.t) ->
-          Range.compare d1.range d2.range))
+      ( List.sort
+          merlin_diagnostics
+          ~compare:(fun (d1 : Diagnostic.t) (d2 : Diagnostic.t) ->
+            Range.compare d1.range d2.range)
+      , None ))
 ;;
 
+(** Logs a merlin diagnostics failure through [log_info], which only carries the file path
+    if it isn't sensitive. The exception can mention paths and identifiers from the user's
+    code, so it is only logged in that case too. *)
+let log_merlin_diagnostics_failure ~(log_info : Log_info.t) ~message exn_sexp =
+  let info =
+    match log_info.event.file with
+    | None -> None
+    | Some (_ : string) -> Some exn_sexp
+  in
+  Ocaml_lsp_logging.log_event ~category:"merlin diagnostics error" ~message ?info log_info
+;;
+
+(** Queries Merlin for diagnostics if [merlin_syntax] or [merlin_typing] is set to true in
+    [t.whichDiagnostics]; otherwise, acts as if Merlin returns [[]]. *)
 let merlin_diagnostics_for_file ~log_info diagnostics merlin =
   (* Avoid calling merlin if we're not going to display any diagnostics. This has the
      added benefit of avoiding a merlin short-paths bug triggered by the
      [e2e-new/semantic_hl_data.ml] tests. *)
   if diagnostics.which_diagnostics.merlin_typing
      || diagnostics.which_diagnostics.merlin_syntax
-  then query_merlin_for_diagnostics ~log_info diagnostics merlin
+  then (
+    let open Fiber.O in
+    let+ merlin_diagnostics, query_exn =
+      query_merlin_for_diagnostics ~log_info diagnostics merlin
+    in
+    (* Logged here rather than in the query, which runs in merlin's thread. *)
+    Option.iter query_exn ~f:(fun exn ->
+      log_merlin_diagnostics_failure
+        ~log_info
+        ~message:"merlin errors query raised"
+        [%message (exn : Base.Exn.t)]);
+    merlin_diagnostics)
   else Fiber.return []
+;;
+
+let ocamlmerlin_reason = "ocamlmerlin-reason"
+
+(* [None] if merlin diagnostics aren't supported for [doc]. *)
+let merlin_diagnostics_query ~log_info t doc =
+  match Document.kind doc with
+  | `Other -> None
+  | `Merlin merlin ->
+    (match Document.syntax doc with
+     | Dune | Cram | Menhir | Ocamllex -> None
+     | Reason when Option.is_none (Ocaml_lsp_stdune.Bin.which ocamlmerlin_reason) ->
+       let no_reason_merlin =
+         let message =
+           `String
+             (sprintf "Could not detect %s. Please install reason" ocamlmerlin_reason)
+         in
+         Diagnostic.create ~source:ocamllsp_source ~range:Range.first_line ~message ()
+       in
+       Some (fun () -> Fiber.return [ no_reason_merlin ])
+     | Reason | Ocaml -> Some (fun () -> merlin_diagnostics_for_file ~log_info t merlin))
+;;
+
+let update_merlin_diagnostics t doc ~log_info =
+  let open Fiber.O in
+  match merlin_diagnostics_query ~log_info t doc with
+  | None -> Fiber.return ()
+  | Some query ->
+    let uri = Document.uri doc in
+    (match
+       Diagnostics_publisher.create_computation_tracker
+         t.publisher
+         uri
+         (Diagnostics_publisher.Stamp.of_document doc)
+     with
+     | None ->
+       (* Computation tracker being [None] means diagnostics would be dropped anyway *)
+       Fiber.return ()
+     | Some computation_tracker ->
+       let* merlin_diagnostics =
+         let+ result = Fiber.collect_errors query in
+         match result with
+         | Ok merlin_diagnostics -> merlin_diagnostics
+         | Error exns ->
+           (* Report the failure on the first line, replacing the diagnostics for older
+              text, so that it is visible to the user. *)
+           List.iter exns ~f:(fun exn ->
+             log_merlin_diagnostics_failure
+               ~log_info
+               ~message:"failed to compute merlin diagnostics"
+               [%message (exn : Exn_with_backtrace.t)]);
+           let exns =
+             List.map exns ~f:(fun (exn : Exn_with_backtrace.t) ->
+               Printexc.to_string exn.exn)
+             |> String.concat ~sep:"\n"
+           in
+           [ Diagnostic.create
+               ~source:merlin_source
+               ~range:Range.first_line
+               ~severity:DiagnosticSeverity.Error
+               ~message:
+                 (`String
+                   [%string
+                     "Merlin raised an exception while computing diagnostics: %{exns}"])
+               ()
+           ]
+       in
+       (match
+          Diagnostics_publisher.get_computation_decision t.publisher computation_tracker
+        with
+        | Drop -> Fiber.return ()
+        | Publish { version } -> send ~version t uri ~merlin_diagnostics))
 ;;
 
 let updated_dune_uris t = t.updated_dune_uris

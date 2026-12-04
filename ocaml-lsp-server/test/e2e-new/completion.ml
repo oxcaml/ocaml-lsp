@@ -172,7 +172,7 @@ let%expect_test "Fuzzy completion enabled (VSCode behavior)" =
       "detail": "type ('a : any) list = [] | (::) of 'a * 'a list",
       "kind": 25,
       "label": "list",
-      "sortText": "0351",
+      "sortText": "0353",
       "textEdit": {
         "newText": "list",
         "range": {
@@ -198,7 +198,7 @@ let%expect_test "Fuzzy completion enabled (VSCode behavior)" =
       "detail": "type ('a : any) list = [] | (::) of 'a * 'a list",
       "kind": 25,
       "label": "list",
-      "sortText": "0278",
+      "sortText": "0280",
       "textEdit": {
         "newText": "list",
         "range": {
@@ -211,7 +211,7 @@ let%expect_test "Fuzzy completion enabled (VSCode behavior)" =
       "detail": "",
       "kind": 9,
       "label": "List",
-      "sortText": "0330",
+      "sortText": "0332",
       "textEdit": {
         "newText": "List",
         "range": {

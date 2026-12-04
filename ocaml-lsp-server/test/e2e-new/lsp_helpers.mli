@@ -2,22 +2,25 @@ module Fiber = Ocaml_lsp_fiber
 open Test.Import
 
 (** Opens a document with the language server. This must be done before trying to access
-    it *)
+    it. [language_id] defaults to ["ocaml"]. *)
 val open_document
-  :  client:'a Client.t
+  :  ?language_id:string
+  -> client:'a Client.t
   -> uri:DocumentUri.t
   -> source:string
+  -> unit
   -> unit Fiber.t
 
 (** Performs the request you return from the makeRequest function and then gives it the
     the handler function you provide.
 
     The document is opened under [uri] if given, and otherwise under the default URI for
-    [path]. *)
+    [path], with [language_id] as for [open_document]. *)
 val iter_lsp_response
   :  ?prep:(unit Client.t -> unit Fiber.t)
   -> ?path:string
   -> ?uri:DocumentUri.t
+  -> ?language_id:string
   -> makeRequest:(TextDocumentIdentifier.t -> 'a Client.out_request)
   -> source:string
   -> ('a -> unit)

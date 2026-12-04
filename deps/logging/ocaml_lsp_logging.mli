@@ -250,16 +250,6 @@ val log_merlin_timing
   -> Log_info.t
   -> unit
 
-(** Logs one row per compiler artifact (.cmi, .cmt, .cmti, .cms or .cmsi file) listed in
-    the ["file_reads"] field of [cache_information], along with each file's size and
-    digest and the working-copy parent of the workspace of [document_uri]. These are
-    computed in the background. *)
-val log_cmi_reads
-  :  cache_information:Merlin_utils.Std.json
-  -> document_uri:Lsp.Uri.t
-  -> Log_info.t
-  -> unit
-
 (** Logs a generic event. *)
 val log_event
   :  ?message:string
